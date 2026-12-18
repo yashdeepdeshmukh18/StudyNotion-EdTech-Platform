@@ -215,9 +215,121 @@ exports.editCourse = async (req, res) => {
   }
 }
 
+
+exports.getAllCourses = async (req, res) => {
+  try {
+    // Step 1: Get pagination values from query parameters
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, parseInt(req.query.limit) || 5)
+    );
+
+    // Step 2: Calculate how many courses to skip
+    const skip = (page - 1) * limit;
+
+    // Step 3: Create a unique Redis key for each page
+    const cacheKey = `published_courses:page:${page}:limit:${limit}`;
+
+    // Step 4: Check Redis cache
+    const cachedCourses = await redisClient.get(cacheKey);
+
+    if (cachedCourses) {
+      console.log("Cache HIT - Returning courses from Redis");
+
+      return res.status(200).json({
+        success: true,
+        data: JSON.parse(cachedCourses),
+        source: "Redis Cache",
+      });
+    }
+
+    console.log("Cache MISS - Fetching courses from MongoDB");
+
+    // Step 5: Fetch paginated courses and total count
+    const [allCourses, totalCourses] = await Promise.all([
+      Course.find(
+        { status: "Published" },
+        {
+          courseName: true,
+          price: true,
+          thumbnail: true,
+          instructor: true,
+          ratingAndReviews: true,
+          studentsEnrolled: true,
+        }
+      )
+        .populate("instructor")
+        .sort({ _id: 1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+
+      Course.countDocuments({ status: "Published" }),
+    ]);
+
+    // Step 6: Calculate pagination metadata
+    const totalPages = Math.ceil(totalCourses / limit);
+
+    const responseData = {
+      courses: allCourses,
+      pagination: {
+        currentPage: page,
+        totalPages,
+        totalCourses,
+        limit,
+        hasNextPage: page < totalPages,
+        hasPrevPage: page > 1,
+      },
+    };
+
+    // Step 7: Store the complete response in Redis for 1 hour
+    await redisClient.setEx(
+      cacheKey,
+      3600,
+      JSON.stringify(responseData)
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: responseData,
+      source: "MongoDB",
+    });
+
+  } catch (error) {
+    console.log(error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Can't Fetch Course Data",
+      error: error.message,
+    });
+  }
+};
+
+
 // Get Course List
 // exports.getAllCourses = async (req, res) => {
 //   try {
+//     const cacheKey = "all_courses"
+
+//     // Step 1: Check Redis cache
+//     const cachedCourses = await redisClient.get(cacheKey)
+
+//     // Step 2: If data exists, return it
+//     if (cachedCourses) {
+//       console.log("Cache HIT - Returning courses from Redis")
+
+//       return res.status(200).json({
+//         success: true,
+//         data: JSON.parse(cachedCourses),
+//         source: "Redis Cache",
+//       })
+//     }
+
+//     // Step 3: Cache miss - fetch data from MongoDB
+//     console.log("Cache MISS - Fetching courses from MongoDB")
+
 //     const allCourses = await Course.find(
 //       { status: "Published" },
 //       {
@@ -232,130 +344,29 @@ exports.editCourse = async (req, res) => {
 //       .populate("instructor")
 //       .exec()
 
+//     // Step 4: Store data in Redis for 1 hour (3600 seconds)
+//     await redisClient.setEx(
+//       cacheKey,
+//       3600,
+//       JSON.stringify(allCourses)
+//     )
+
 //     return res.status(200).json({
 //       success: true,
 //       data: allCourses,
+//       source: "MongoDB",
 //     })
 //   } catch (error) {
 //     console.log(error)
-//     return res.status(404).json({
+//     return res.status(500).json({
 //       success: false,
-//       message: `Can't Fetch Course Data`,
+//       message: "Can't Fetch Course Data",
 //       error: error.message,
 //     })
 //   }
-// }
+// } 
 
-// Get Course List
-exports.getAllCourses = async (req, res) => {
-  try {
-    const cacheKey = "all_courses"
 
-    // Step 1: Check Redis cache
-    const cachedCourses = await redisClient.get(cacheKey)
-
-    // Step 2: If data exists, return it
-    if (cachedCourses) {
-      console.log("Cache HIT - Returning courses from Redis")
-
-      return res.status(200).json({
-        success: true,
-        data: JSON.parse(cachedCourses),
-        source: "Redis Cache",
-      })
-    }
-
-    // Step 3: Cache miss - fetch data from MongoDB
-    console.log("Cache MISS - Fetching courses from MongoDB")
-
-    const allCourses = await Course.find(
-      { status: "Published" },
-      {
-        courseName: true,
-        price: true,
-        thumbnail: true,
-        instructor: true,
-        ratingAndReviews: true,
-        studentsEnrolled: true,
-      }
-    )
-      .populate("instructor")
-      .exec()
-
-    // Step 4: Store data in Redis for 1 hour (3600 seconds)
-    await redisClient.setEx(
-      cacheKey,
-      3600,
-      JSON.stringify(allCourses)
-    )
-
-    return res.status(200).json({
-      success: true,
-      data: allCourses,
-      source: "MongoDB",
-    })
-  } catch (error) {
-    console.log(error)
-    return res.status(500).json({
-      success: false,
-      message: "Can't Fetch Course Data",
-      error: error.message,
-    })
-  }
-} 
-
-// Get One Single Course Details
-// exports.getCourseDetails = async (req, res) => {
-//   try {
-//     const { courseId } = req.body
-//     const courseDetails = await Course.findOne({
-//       _id: courseId,
-//     })
-//       .populate({
-//         path: "instructor",
-//         populate: {
-//           path: "additionalDetails",
-//         },
-//       })
-//       .populate("category")
-//       .populate("ratingAndReviews")
-//       .populate({
-//         path: "courseContent",
-//         populate: {
-//           path: "subSection",
-//         },
-//       })
-//       .exec()
-//     // console.log(
-//     //   "###################################### course details : ",
-//     //   courseDetails,
-//     //   courseId
-//     // );
-//     if (!courseDetails || !courseDetails.length) {
-//       return res.status(400).json({
-//         success: false,
-//         message: `Could not find course with id: ${courseId}`,
-//       })
-//     }
-
-//     if (courseDetails.status === "Draft") {
-//       return res.status(403).json({
-//         success: false,
-//         message: `Accessing a draft course is forbidden`,
-//       })
-//     }
-
-//     return res.status(200).json({
-//       success: true,
-//       data: courseDetails,
-//     })
-//   } catch (error) {
-//     return res.status(500).json({
-//       success: false,
-//       message: error.message,
-//     })
-//   }
-// }
 
 exports.getCourseDetails = async (req, res) => {
   try {
